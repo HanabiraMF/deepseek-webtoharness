@@ -69,6 +69,8 @@ node server.js
 
 也可以直接安装 [deepseek-webtoharness.user.js](deepseek-webtoharness.user.js)（不经过引导脚本）；直接安装时没有缓存和自动更新检查。
 
+引导脚本和直接版不要同时启用：直接版会先占用启动标记，引导脚本检测到后只能跳过自身加载和更新检查。请在 Tampermonkey 中只保留其中一个。
+
 ### 3. 配置 Key 和选项
 
 1. 点击输入区动作行的 Key 图标，填写启动窗口打印的 Key，点击“测试连接”。
