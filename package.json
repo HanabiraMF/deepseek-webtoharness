@@ -1,6 +1,6 @@
 {
   "name": "deepseek-webtoharness",
-  "version": "4.1.0",
+  "version": "4.1.1",
   "private": true,
   "description": "Local tool bridge for DeepSeek Web, rebuilt around the native page UI.",
   "type": "module",

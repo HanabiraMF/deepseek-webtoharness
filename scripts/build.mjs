@@ -14,11 +14,7 @@ const rawBase = `https://raw.githubusercontent.com/${repository}/${branch}`;
 
 const configSource = await readFile(path.join(root, 'src', 'server', 'config.js'), 'utf8');
 const configVersion = /APP_VERSION\s*=\s*'([^']+)'/.exec(configSource)?.[1];
-if (configVersion !== pkg.version) {
-  throw new Error(
-    `APP_VERSION (${configVersion || 'missing'}) must match package.json version (${pkg.version})`,
-  );
-}
+if (!configVersion) throw new Error('src/server/config.js is missing APP_VERSION');
 
 const header = `// ==UserScript==
 // @name         DeepSeek WebtoHarness
@@ -43,6 +39,7 @@ await build({
   sourcemap: false,
   minify: false,
   loader: { '.css': 'text' },
+  define: { __DSH_CLIENT_VERSION__: JSON.stringify(pkg.version) },
   banner: { js: header },
   outfile: path.join(root, 'dist', clientName),
   logLevel: 'info',
@@ -78,12 +75,11 @@ const manifest = {
     size: clientBuffer.length,
   },
   server: {
-    version: pkg.version,
+    version: configVersion,
     file: serverName,
     url: `${rawBase}/${serverName}`,
     sha256: sha256(serverBuffer),
     size: serverBuffer.length,
-    archive: `https://github.com/${repository}/archive/refs/heads/${branch}.zip`,
   },
 };
 await writeFile(path.join(root, 'version.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');

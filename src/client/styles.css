@@ -1392,6 +1392,43 @@ pre.dsh-hidden-tool-block {
   min-width: 0;
 }
 
+.dsh-update-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dsh-update-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.dsh-update-row .dsh-help {
+  text-align: right;
+  word-break: break-word;
+}
+
+.dsh-update-status {
+  margin-top: 10px;
+}
+
+.dsh-update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.dsh-update-link {
+  display: inline-block;
+  margin-top: 8px;
+  color: var(--dsh-brand);
+}
+
 /* Key popover in the composer action row */
 .dsh-key-popover {
   position: fixed;

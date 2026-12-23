@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DeepSeek WebtoHarness
 // @namespace    https://github.com/HanabiraMF/deepseek-webtoharness
-// @version      4.1.0
+// @version      4.1.1
 // @description  Local tools for DeepSeek Web, rendered with the page's own UI primitives.
 // @match        https://chat.deepseek.com/*
 // @run-at       document-idle
@@ -1402,6 +1402,43 @@ pre.dsh-hidden-tool-block {
 .dsh-key-summary-text {
   flex: 1;
   min-width: 0;
+}
+
+.dsh-update-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dsh-update-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.dsh-update-row .dsh-help {
+  text-align: right;
+  word-break: break-word;
+}
+
+.dsh-update-status {
+  margin-top: 10px;
+}
+
+.dsh-update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.dsh-update-link {
+  display: inline-block;
+  margin-top: 8px;
+  color: var(--dsh-brand);
 }
 
 /* Key popover in the composer action row */
@@ -5005,6 +5042,10 @@ ${summary}
       if (record.window) this.byWindow.delete(record.window);
       record.iframe.remove();
       this.records.delete(record.name);
+      if (this.records.size === 0) {
+        this.state = null;
+        this.stateJson = "";
+      }
     }
     unloadAll() {
       for (const record of [...this.records.values()]) this.unloadRecord(record);
@@ -5068,15 +5109,20 @@ ${summary}
       }
     }
     onState(state) {
+      if (state?.connectionState?.ok === true && !this.loaded && !this.loading && this.unavailable === false && Date.now() >= this.retryAfter) {
+        this.load();
+      }
+      if (this.records.size === 0) {
+        this.state = null;
+        this.stateJson = "";
+        return;
+      }
       const safe = this.safeState(state || {});
       const serialized = JSON.stringify(safe);
       if (serialized !== this.stateJson) {
         this.state = safe;
         this.stateJson = serialized;
         this.broadcast("state", { state: safe });
-      }
-      if (state?.connectionState?.ok === true && !this.loaded && !this.loading && this.unavailable === false && Date.now() >= this.retryAfter) {
-        this.load();
       }
     }
     emitLog(entry) {
@@ -5105,8 +5151,7 @@ ${summary}
         plan,
         planNote: String(state.planNote || ""),
         usage: {
-          toolCalls: Number(state.usage?.toolCalls) || 0,
-          elapsedMs: Number(state.usage?.elapsedMs) || 0
+          toolCalls: Number(state.usage?.toolCalls) || 0
         },
         workspace: String(state.workspace || ""),
         connection: {
@@ -5353,6 +5398,19 @@ ${summary}
   };
 
   // src/client/ui.js
+  var CLIENT_VERSION = true ? "4.1.1" : "dev";
+  function compareVersionStrings(left, right) {
+    const a = String(left || "0").split(".").map((part) => Number.parseInt(part, 10) || 0);
+    const b = String(right || "0").split(".").map((part) => Number.parseInt(part, 10) || 0);
+    const length = Math.max(a.length, b.length);
+    for (let index = 0; index < length; index += 1) {
+      const av = a[index] || 0;
+      const bv = b[index] || 0;
+      if (av > bv) return 1;
+      if (av < bv) return -1;
+    }
+    return 0;
+  }
   var ICONS = {
     terminal: '<rect x="2" y="2.75" width="12" height="10.5" rx="2.2"/><path d="M4.8 6.4 6.9 8 4.8 9.6M8.3 9.7h2.6"/>',
     close: '<path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/>',
@@ -5680,6 +5738,8 @@ ${summary}
       this.statusLogsInner = null;
       this.statusLogsEl = null;
       this.statusLogsSignature = "";
+      this.statusLogsScheduled = false;
+      this.logsRevision = 0;
       this.compactData = /* @__PURE__ */ new WeakMap();
       this.artifactsByTurn = /* @__PURE__ */ new Map();
       this.nativeSettingsCleaned = false;
@@ -5690,6 +5750,11 @@ ${summary}
       this.cardsByTurn = /* @__PURE__ */ new Map();
       this.cardById = /* @__PURE__ */ new Map();
       this.logs = [];
+      this.updateInfo = null;
+      this.updateChecking = false;
+      this.updateBusy = false;
+      this.updateMessage = "";
+      this.updateError = "";
       this.logEl = null;
       this.progressEl = null;
       this.progress = null;
@@ -6202,12 +6267,8 @@ ${summary}
       if (!this.statusLogsInner) return;
       const state = this.state || {};
       const plan = Array.isArray(state.plan) ? state.plan : [];
-      const signature = JSON.stringify({
-        plan,
-        note: state.planNote || "",
-        usage: state.usage || {},
-        logs: this.logs.slice(-200)
-      });
+      const planSignature = plan.map((step) => `${step?.status || "pending"}:${step?.text || ""}`).join("|");
+      const signature = `${this.logsRevision}|${state.planNote || ""}|${Number(state.usage?.toolCalls) || 0}|${planSignature}`;
       if (signature === this.statusLogsSignature && this.statusLogsEl?.isConnected) return;
       this.statusLogsSignature = signature;
       const stickToBottom = !this.statusLogsEl || this.statusLogsEl.scrollTop + this.statusLogsEl.clientHeight >= this.statusLogsEl.scrollHeight - 24;
@@ -6521,7 +6582,7 @@ ${summary}
       else this.renderLogs(this.settingsBodyEl);
     }
     openOptions(tab = "connection") {
-      const valid = tab === "runtime" ? "runtime" : "connection";
+      const valid = ["connection", "runtime", "update"].includes(tab) ? tab : "connection";
       if (this.optionsEntry) {
         this.optionsTab = valid;
         this.renderOptionsPage();
@@ -6567,10 +6628,19 @@ ${summary}
             this.optionsTab = "runtime";
             this.renderOptionsPage();
           }
+        }),
+        tabButton({
+          label: "\u66F4\u65B0",
+          active: this.optionsTab === "update",
+          onClick: () => {
+            this.optionsTab = "update";
+            this.renderOptionsPage();
+          }
         })
       );
       this.optionsBody.replaceChildren();
-      if (this.optionsTab === "runtime") this.renderRuntime(this.optionsBody);
+      if (this.optionsTab === "update") this.renderUpdateSettings(this.optionsBody);
+      else if (this.optionsTab === "runtime") this.renderRuntime(this.optionsBody);
       else this.renderConnectionSettings(this.optionsBody);
       const pluginSlot = h("div", {
         class: "dsh-plugin-slot dsh-scope",
@@ -6579,6 +6649,167 @@ ${summary}
       });
       this.optionsBody.append(pluginSlot);
       this.pluginUi?.attachSlot("options", pluginSlot);
+      if (this.optionsTab === "update") this.maybeAutoUpdateCheck();
+    }
+    getUpdateApi() {
+      return window.__DSH_WEBTOHARNESS_UPDATE__ || globalThis.__DSH_WEBTOHARNESS_UPDATE__ || null;
+    }
+    maybeAutoUpdateCheck() {
+      if (this.updateChecking || this.updateInfo || this.updateError) return;
+      if (!this.getUpdateApi()) return;
+      this.runUpdateCheck();
+    }
+    async runUpdateCheck() {
+      if (this.updateChecking) return;
+      const api = this.getUpdateApi();
+      if (!api) {
+        this.updateError = "\u672A\u68C0\u6D4B\u5230\u5F15\u5BFC\u811A\u672C";
+        if (this.optionsEntry && this.optionsTab === "update") this.renderOptionsPage();
+        return;
+      }
+      this.updateChecking = true;
+      this.updateError = "";
+      this.updateMessage = "\u6B63\u5728\u68C0\u67E5\u66F4\u65B0\u2026";
+      if (this.optionsEntry && this.optionsTab === "update") this.renderOptionsPage();
+      try {
+        this.updateInfo = await api.check();
+        this.updateMessage = "\u68C0\u67E5\u5B8C\u6210";
+      } catch (error) {
+        this.updateError = error?.message || String(error);
+        this.updateMessage = "";
+      } finally {
+        this.updateChecking = false;
+        if (this.optionsEntry && this.optionsTab === "update") this.renderOptionsPage();
+      }
+    }
+    async cacheClientForUpdate() {
+      if (this.updateBusy) return;
+      const api = this.getUpdateApi();
+      if (!api || !this.updateInfo) return;
+      this.updateBusy = true;
+      this.updateError = "";
+      this.updateMessage = "\u6B63\u5728\u7F13\u5B58\u65B0\u7248\u672C\u2026";
+      if (this.optionsEntry && this.optionsTab === "update") this.renderOptionsPage();
+      try {
+        const result = await api.cacheClientUpdate(this.updateInfo.manifest);
+        const version = result?.version || this.updateInfo.latestClientVersion;
+        this.updateInfo.cachedClientVersion = version;
+        this.updateMessage = `\u5DF2\u7F13\u5B58 v${version}\uFF0C\u5237\u65B0\u9875\u9762\u540E\u751F\u6548`;
+      } catch (error) {
+        this.updateError = error?.message || String(error);
+        this.updateMessage = "";
+      } finally {
+        this.updateBusy = false;
+        if (this.optionsEntry && this.optionsTab === "update") this.renderOptionsPage();
+      }
+    }
+    async downloadServerForUpdate() {
+      if (this.updateBusy) return;
+      const api = this.getUpdateApi();
+      if (!api) return;
+      this.updateBusy = true;
+      this.updateError = "";
+      this.updateMessage = "\u8BF7\u9009\u62E9 server.js \u7684\u4FDD\u5B58\u4F4D\u7F6E\u2026";
+      if (this.optionsEntry && this.optionsTab === "update") this.renderOptionsPage();
+      try {
+        const result = await api.downloadServer(this.updateInfo?.manifest);
+        if (result?.cancelled) this.updateMessage = "\u5DF2\u53D6\u6D88\u4E0B\u8F7D";
+        else if (result?.saved) this.updateMessage = "server.js \u5DF2\u4FDD\u5B58\uFF0C\u8BF7\u66FF\u6362\u672C\u5730\u6587\u4EF6\u5E76\u91CD\u542F\u6865\u63A5";
+        else if (result?.error) this.updateError = result.error;
+        else this.updateMessage = "";
+      } catch (error) {
+        this.updateError = error?.message || String(error);
+        this.updateMessage = "";
+      } finally {
+        this.updateBusy = false;
+        if (this.optionsEntry && this.optionsTab === "update") this.renderOptionsPage();
+      }
+    }
+    renderUpdateSettings(root) {
+      const api = this.getUpdateApi();
+      const info = this.updateInfo;
+      const row = (label, value) => h(
+        "div",
+        { class: "dsh-update-row" },
+        h("span", { class: "dsh-label", text: label }),
+        h("span", { class: "dsh-help", text: value })
+      );
+      const rows = h(
+        "div",
+        { class: "dsh-update-rows" },
+        row("\u5F53\u524D\u7528\u6237\u7AEF\u811A\u672C", `v${CLIENT_VERSION}`),
+        row("\u5DF2\u7F13\u5B58\u7528\u6237\u7AEF\u811A\u672C", info?.cachedClientVersion ? `v${info.cachedClientVersion}` : "\u65E0"),
+        row("\u6700\u65B0\u7528\u6237\u7AEF\u811A\u672C", info?.latestClientVersion ? `v${info.latestClientVersion}` : "\u672A\u68C0\u67E5"),
+        row("\u672C\u5730\u670D\u52A1\u7AEF", info?.localServerVersion ? `v${info.localServerVersion}` : "\u672A\u68C0\u6D4B\u5230\u8FD0\u884C\u4E2D\u7684\u6865\u63A5"),
+        row("\u6700\u65B0\u670D\u52A1\u7AEF", info?.latestServerVersion ? `v${info.latestServerVersion}` : "\u672A\u68C0\u67E5")
+      );
+      const latestClient = info?.latestClientVersion || "";
+      const cachedClient = info?.cachedClientVersion || "";
+      const localServer = info?.localServerVersion || "";
+      const latestServer = info?.latestServerVersion || "";
+      const clientOutdated = !!latestClient && compareVersionStrings(CLIENT_VERSION, latestClient) < 0;
+      const cacheReady = !!latestClient && compareVersionStrings(cachedClient, latestClient) >= 0;
+      const serverOutdated = !!localServer && !!latestServer && compareVersionStrings(localServer, latestServer) < 0;
+      const actions = h("div", { class: "dsh-update-actions" });
+      actions.append(
+        nativeButton({
+          label: "\u68C0\u67E5\u66F4\u65B0",
+          iconName: "refresh",
+          disabled: this.updateChecking || this.updateBusy,
+          onClick: () => this.runUpdateCheck()
+        })
+      );
+      if (clientOutdated) {
+        if (cacheReady) {
+          actions.append(
+            nativeButton({
+              label: "\u5237\u65B0\u9875\u9762",
+              iconName: "refresh",
+              primary: true,
+              disabled: this.updateBusy,
+              onClick: () => location.reload()
+            })
+          );
+        } else {
+          actions.append(
+            nativeButton({
+              label: "\u7F13\u5B58\u65B0\u7528\u6237\u7AEF\u811A\u672C",
+              iconName: "arrowRight",
+              primary: true,
+              disabled: this.updateBusy || this.updateChecking,
+              onClick: () => this.cacheClientForUpdate()
+            })
+          );
+        }
+      }
+      if (serverOutdated) {
+        actions.append(
+          nativeButton({
+            label: "\u4E0B\u8F7D server.js",
+            iconName: "arrowRight",
+            primary: true,
+            disabled: this.updateBusy || this.updateChecking,
+            onClick: () => this.downloadServerForUpdate()
+          })
+        );
+      }
+      const statusText = !api ? "\u672A\u68C0\u6D4B\u5230\u5F15\u5BFC\u811A\u672C\u3002\u8BF7\u5B89\u88C5 deepseek-webtoharness-bootstrap.user.js \u540E\u4F7F\u7528\u81EA\u52A8\u66F4\u65B0\u548C\u7F13\u5B58\u3002" : this.updateChecking ? "\u6B63\u5728\u68C0\u67E5\u66F4\u65B0\u2026" : this.updateError ? `\u68C0\u67E5\u5931\u8D25\uFF1A${this.updateError}` : this.updateMessage || (info && !clientOutdated && !serverOutdated ? "\u5F53\u524D\u5DF2\u662F\u6700\u65B0\u7248\u672C\u3002" : "\u70B9\u51FB\u201C\u68C0\u67E5\u66F4\u65B0\u201D\u8BFB\u53D6 GitHub \u7248\u672C\u6E05\u5355\u548C\u672C\u5730\u6865\u63A5\u7248\u672C\u3002");
+      const status = h("div", { class: "dsh-help dsh-update-status", text: statusText });
+      root.append(
+        makeSection(
+          "\u7248\u672C\u4E0E\u66F4\u65B0",
+          rows,
+          status,
+          api ? actions : null,
+          !api ? h("a", {
+            class: "dsh-help dsh-update-link",
+            href: "https://raw.githubusercontent.com/HanabiraMF/deepseek-webtoharness/main/deepseek-webtoharness-bootstrap.user.js",
+            target: "_blank",
+            rel: "noopener noreferrer",
+            text: "\u5B89\u88C5\u5F15\u5BFC\u811A\u672C"
+          }) : null
+        )
+      );
     }
     openPluginsPage() {
       if (this.pluginsEntry) return;
@@ -7322,24 +7553,32 @@ ${summary}
       this.applyChipState();
       this.refreshOptionsDynamic();
       this.updateStatusBar();
-      if (this.statusBar && !this.statusBar.classList.contains("dsh-hidden")) this.refreshStatusLogs();
+      this.queueStatusLogsRefresh();
       this.pluginUi?.onState(state);
     }
     appendLog(entry) {
       this.logs.push(entry);
+      this.logsRevision += 1;
       if (this.logs.length > 400) this.logs.shift();
-      if (this.statusBar && !this.statusBar.classList.contains("dsh-hidden")) {
-        this.refreshStatusLogs();
-      }
+      this.queueStatusLogsRefresh();
       this.pluginUi?.emitLog(entry);
     }
     clearLogs() {
       this.logs = [];
+      this.logsRevision += 1;
       this.statusLogsSignature = "";
       this.pluginUi?.clearLogs?.();
-      if (this.statusBar && !this.statusBar.classList.contains("dsh-hidden")) {
-        this.refreshStatusLogs();
-      }
+      this.queueStatusLogsRefresh();
+    }
+    queueStatusLogsRefresh() {
+      if (this.statusLogsScheduled) return;
+      this.statusLogsScheduled = true;
+      requestAnimationFrame(() => {
+        this.statusLogsScheduled = false;
+        if (this.statusBar && !this.statusBar.classList.contains("dsh-hidden")) {
+          this.refreshStatusLogs();
+        }
+      });
     }
     logRow(entry) {
       return h(
@@ -7856,7 +8095,19 @@ ${summary}
   }
   function boot() {
     if (window.__DSH_WEBTOHARNESS_BOOTED__) return;
+    try {
+      if (typeof unsafeWindow !== "undefined" && unsafeWindow !== window && unsafeWindow.__DSH_WEBTOHARNESS_BOOTED__) {
+        return;
+      }
+    } catch {
+    }
     window.__DSH_WEBTOHARNESS_BOOTED__ = true;
+    try {
+      if (typeof unsafeWindow !== "undefined" && unsafeWindow !== window) {
+        unsafeWindow.__DSH_WEBTOHARNESS_BOOTED__ = true;
+      }
+    } catch {
+    }
     injectStyles();
     const store = new Store();
     const host = new Host();

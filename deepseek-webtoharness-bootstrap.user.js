@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DeepSeek WebtoHarness Bootstrap
 // @namespace    https://github.com/HanabiraMF/deepseek-webtoharness
-// @version      1.0.0
+// @version      1.1.0
 // @description  Loads and caches DeepSeek WebtoHarness, checks client/server updates, and prompts server downloads.
 // @match        https://chat.deepseek.com/*
 // @run-at       document-idle
@@ -27,10 +27,11 @@
   const MANIFEST_URL = `${RAW_BASE}/version.json`;
   const CLIENT_URL = `${RAW_BASE}/deepseek-webtoharness.user.js`;
   const SERVER_URL = `${RAW_BASE}/server.js`;
-  const ARCHIVE_URL = `https://github.com/${REPO}/archive/refs/heads/${BRANCH}.zip`;
   const CLIENT_CACHE_KEY = 'deepseek-webtoharness.client.cache.v1';
   const SERVER_IGNORE_KEY = 'deepseek-webtoharness.server.ignore.v1';
+  const UPDATE_API_KEY = '__DSH_WEBTOHARNESS_UPDATE__';
   const BOOT_FLAG = '__DSH_WEBTOHARNESS_BOOTED__';
+  let lastManifest = null;
 
   function readStore(key) {
     try {
@@ -109,7 +110,11 @@
     }
     try {
       (0, eval)(code);
-      return isBooted();
+      if (!isBooted()) return false;
+      try {
+        if (typeof unsafeWindow !== 'undefined') unsafeWindow[BOOT_FLAG] = true;
+      } catch {}
+      return true;
     } catch (error) {
       console.error('[DeepSeek WebtoHarness Bootstrap] failed to execute client script:', error);
       return false;
@@ -193,55 +198,115 @@
       .map((url) => url.replace(/\/+$/, ''));
   }
 
-  async function checkServer(manifest) {
-    const remote = manifest?.server?.version;
-    if (!remote) return;
-    let local = '';
+  async function getLocalServerVersion() {
     for (const base of getBaseCandidates()) {
       try {
         const text = await request(`${base}/api/health?t=${Date.now()}`, 5000);
         const payload = JSON.parse(text);
         if (payload?.ok && payload?.data?.version) {
-          local = String(payload.data.version);
-          break;
+          return String(payload.data.version);
         }
       } catch {}
     }
+    return '';
+  }
+
+  async function checkServer(manifest) {
+    const remote = manifest?.server?.version;
+    if (!remote) return;
+    const local = await getLocalServerVersion();
     if (!local || compareVersions(local, remote) >= 0) return;
     const ignored = readStore(SERVER_IGNORE_KEY);
     if (ignored && String(ignored.version || '') === String(remote)) return;
     showServerNotice(local, String(remote), manifest);
   }
 
-  function downloadServer(manifest) {
+  async function fetchServerText(manifest) {
     const url = manifest?.server?.url || SERVER_URL;
-    if (typeof GM_download === 'function') {
+    const text = await request(`${url}?t=${Date.now()}`, 30000);
+    if (text.length < 1000 || !text.includes('createApp')) throw new Error('server.js 内容无效');
+    const hash = await sha256(text);
+    if (manifest?.server?.sha256 && hash && hash !== manifest.server.sha256) {
+      throw new Error('server.js 完整性校验失败');
+    }
+    return text;
+  }
+
+  function downloadBlob(text, filename) {
+    const blob = new Blob([text], { type: 'text/javascript;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.style.display = 'none';
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+
+  function gmDownload(url) {
+    return new Promise((resolve) => {
+      if (typeof GM_download !== 'function') {
+        resolve({ saved: false, unavailable: true });
+        return;
+      }
       try {
         GM_download({
           url: `${url}?t=${Date.now()}`,
           name: 'server.js',
           saveAs: true,
-          onerror: () => openExternal(url),
+          onload: () => resolve({ saved: true, via: 'gm' }),
+          onerror: (error) => resolve({ saved: false, error: String(error?.error || error || '下载失败') }),
+          ontimeout: () => resolve({ saved: false, error: '下载超时' }),
         });
-        return;
-      } catch {}
-    }
-    openExternal(url);
+      } catch (error) {
+        resolve({ saved: false, error: String(error?.message || error || '下载失败') });
+      }
+    });
   }
 
-  function openExternal(url) {
-    try {
-      window.open(url, '_blank', 'noopener,noreferrer');
-    } catch {
+  async function downloadServer(manifest) {
+    const url = manifest?.server?.url || SERVER_URL;
+    const targetWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    const picker =
+      typeof targetWindow.showSaveFilePicker === 'function'
+        ? targetWindow.showSaveFilePicker.bind(targetWindow)
+        : null;
+    if (picker) {
+      let handle = null;
       try {
-        const anchor = document.createElement('a');
-        anchor.href = url;
-        anchor.target = '_blank';
-        anchor.rel = 'noopener noreferrer';
-        document.body.append(anchor);
-        anchor.click();
-        anchor.remove();
-      } catch {}
+        handle = await picker({ suggestedName: 'server.js' });
+      } catch (error) {
+        if (error?.name === 'AbortError') return { saved: false, cancelled: true };
+      }
+      if (handle) {
+        try {
+          const text = await fetchServerText(manifest);
+          const writable = await handle.createWritable();
+          await writable.write(text);
+          await writable.close();
+          return { saved: true, via: 'picker' };
+        } catch (error) {
+          return { saved: false, error: String(error?.message || error || '保存失败') };
+        }
+      }
+    }
+    const viaGm = await gmDownload(url);
+    if (viaGm.saved) return viaGm;
+    if (!viaGm.unavailable) {
+      try {
+        downloadBlob(await fetchServerText(manifest), 'server.js');
+        return { saved: true, via: 'blob' };
+      } catch (error) {
+        return { saved: false, error: String(error?.message || error || '下载失败') };
+      }
+    }
+    try {
+      downloadBlob(await fetchServerText(manifest), 'server.js');
+      return { saved: true, via: 'blob' };
+    } catch (error) {
+      return { saved: false, error: String(error?.message || error || '下载失败') };
     }
   }
 
@@ -262,8 +327,8 @@
     style.textContent = `
       #dsh-bootstrap-notices {
         position: fixed;
-        left: 16px;
-        bottom: 16px;
+        top: 16px;
+        right: 16px;
         z-index: 2147483000;
         display: flex;
         flex-direction: column;
@@ -446,7 +511,6 @@
       body: `本地服务端 v${local}，远程 v${remote}。\n请下载新的 server.js 并替换当前文件，然后重启桥接。`,
       actions: [
         { label: '下载 server.js', primary: true, onClick: () => downloadServer(manifest) },
-        { label: '下载完整仓库', href: manifest?.server?.archive || ARCHIVE_URL },
         {
           label: '稍后',
           onClick: () => {
@@ -478,6 +542,7 @@
     let manifest;
     try {
       manifest = await fetchManifest();
+      lastManifest = manifest;
     } catch (error) {
       if (!isBooted()) showLoadError(error);
       return;
@@ -508,6 +573,38 @@
       console.warn('[DeepSeek WebtoHarness Bootstrap] server update check failed:', error);
     }
   }
+
+  const updateApi = {
+    async check() {
+      const manifest = await fetchManifest();
+      lastManifest = manifest;
+      const localServerVersion = await getLocalServerVersion();
+      const cache = readClientCache();
+      return {
+        latestClientVersion: manifest.client.version,
+        latestServerVersion: manifest.server.version,
+        cachedClientVersion: cache?.version || '',
+        localServerVersion,
+        manifest,
+      };
+    },
+    async cacheClientUpdate(manifest) {
+      const current = manifest || lastManifest || (await fetchManifest());
+      lastManifest = current;
+      const client = await fetchClient(current);
+      writeClientCache(current.client.version, client.hash, client.text);
+      return { version: current.client.version };
+    },
+    async downloadServer(manifest) {
+      const current = manifest || lastManifest || { server: { url: SERVER_URL } };
+      return downloadServer(current);
+    },
+  };
+
+  window[UPDATE_API_KEY] = updateApi;
+  try {
+    if (typeof unsafeWindow !== 'undefined') unsafeWindow[UPDATE_API_KEY] = updateApi;
+  } catch {}
 
   main().catch((error) => {
     console.error('[DeepSeek WebtoHarness Bootstrap] unexpected error:', error);

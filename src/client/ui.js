@@ -2,6 +2,20 @@ import { findCodeLanguage, findDsmlCallRanges } from './protocol.js';
 import { PluginUi } from './plugin-ui.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const CLIENT_VERSION = typeof __DSH_CLIENT_VERSION__ !== 'undefined' ? __DSH_CLIENT_VERSION__ : 'dev';
+
+function compareVersionStrings(left, right) {
+  const a = String(left || '0').split('.').map((part) => Number.parseInt(part, 10) || 0);
+  const b = String(right || '0').split('.').map((part) => Number.parseInt(part, 10) || 0);
+  const length = Math.max(a.length, b.length);
+  for (let index = 0; index < length; index += 1) {
+    const av = a[index] || 0;
+    const bv = b[index] || 0;
+    if (av > bv) return 1;
+    if (av < bv) return -1;
+  }
+  return 0;
+}
 
 const ICONS = {
   terminal:
@@ -363,6 +377,8 @@ export class UI {
     this.statusLogsInner = null;
     this.statusLogsEl = null;
     this.statusLogsSignature = '';
+    this.statusLogsScheduled = false;
+    this.logsRevision = 0;
     this.compactData = new WeakMap();
     this.artifactsByTurn = new Map();
     this.nativeSettingsCleaned = false;
@@ -373,6 +389,11 @@ export class UI {
     this.cardsByTurn = new Map();
     this.cardById = new Map();
     this.logs = [];
+    this.updateInfo = null;
+    this.updateChecking = false;
+    this.updateBusy = false;
+    this.updateMessage = '';
+    this.updateError = '';
     this.logEl = null;
     this.progressEl = null;
     this.progress = null;
@@ -902,12 +923,10 @@ export class UI {
     if (!this.statusLogsInner) return;
     const state = this.state || {};
     const plan = Array.isArray(state.plan) ? state.plan : [];
-    const signature = JSON.stringify({
-      plan,
-      note: state.planNote || '',
-      usage: state.usage || {},
-      logs: this.logs.slice(-200),
-    });
+    const planSignature = plan
+      .map((step) => `${step?.status || 'pending'}:${step?.text || ''}`)
+      .join('|');
+    const signature = `${this.logsRevision}|${state.planNote || ''}|${Number(state.usage?.toolCalls) || 0}|${planSignature}`;
     if (signature === this.statusLogsSignature && this.statusLogsEl?.isConnected) return;
     this.statusLogsSignature = signature;
     const stickToBottom =
@@ -1243,7 +1262,7 @@ export class UI {
   }
 
   openOptions(tab = 'connection') {
-    const valid = tab === 'runtime' ? 'runtime' : 'connection';
+    const valid = ['connection', 'runtime', 'update'].includes(tab) ? tab : 'connection';
     if (this.optionsEntry) {
       this.optionsTab = valid;
       this.renderOptionsPage();
@@ -1292,9 +1311,18 @@ export class UI {
           this.renderOptionsPage();
         },
       }),
+      tabButton({
+        label: '更新',
+        active: this.optionsTab === 'update',
+        onClick: () => {
+          this.optionsTab = 'update';
+          this.renderOptionsPage();
+        },
+      }),
     );
     this.optionsBody.replaceChildren();
-    if (this.optionsTab === 'runtime') this.renderRuntime(this.optionsBody);
+    if (this.optionsTab === 'update') this.renderUpdateSettings(this.optionsBody);
+    else if (this.optionsTab === 'runtime') this.renderRuntime(this.optionsBody);
     else this.renderConnectionSettings(this.optionsBody);
     const pluginSlot = h('div', {
       class: 'dsh-plugin-slot dsh-scope',
@@ -1303,6 +1331,190 @@ export class UI {
     });
     this.optionsBody.append(pluginSlot);
     this.pluginUi?.attachSlot('options', pluginSlot);
+    if (this.optionsTab === 'update') this.maybeAutoUpdateCheck();
+  }
+
+  getUpdateApi() {
+    return window.__DSH_WEBTOHARNESS_UPDATE__ || globalThis.__DSH_WEBTOHARNESS_UPDATE__ || null;
+  }
+
+  maybeAutoUpdateCheck() {
+    if (this.updateChecking || this.updateInfo || this.updateError) return;
+    if (!this.getUpdateApi()) return;
+    this.runUpdateCheck();
+  }
+
+  async runUpdateCheck() {
+    if (this.updateChecking) return;
+    const api = this.getUpdateApi();
+    if (!api) {
+      this.updateError = '未检测到引导脚本';
+      if (this.optionsEntry && this.optionsTab === 'update') this.renderOptionsPage();
+      return;
+    }
+    this.updateChecking = true;
+    this.updateError = '';
+    this.updateMessage = '正在检查更新…';
+    if (this.optionsEntry && this.optionsTab === 'update') this.renderOptionsPage();
+    try {
+      this.updateInfo = await api.check();
+      this.updateMessage = '检查完成';
+    } catch (error) {
+      this.updateError = error?.message || String(error);
+      this.updateMessage = '';
+    } finally {
+      this.updateChecking = false;
+      if (this.optionsEntry && this.optionsTab === 'update') this.renderOptionsPage();
+    }
+  }
+
+  async cacheClientForUpdate() {
+    if (this.updateBusy) return;
+    const api = this.getUpdateApi();
+    if (!api || !this.updateInfo) return;
+    this.updateBusy = true;
+    this.updateError = '';
+    this.updateMessage = '正在缓存新版本…';
+    if (this.optionsEntry && this.optionsTab === 'update') this.renderOptionsPage();
+    try {
+      const result = await api.cacheClientUpdate(this.updateInfo.manifest);
+      const version = result?.version || this.updateInfo.latestClientVersion;
+      this.updateInfo.cachedClientVersion = version;
+      this.updateMessage = `已缓存 v${version}，刷新页面后生效`;
+    } catch (error) {
+      this.updateError = error?.message || String(error);
+      this.updateMessage = '';
+    } finally {
+      this.updateBusy = false;
+      if (this.optionsEntry && this.optionsTab === 'update') this.renderOptionsPage();
+    }
+  }
+
+  async downloadServerForUpdate() {
+    if (this.updateBusy) return;
+    const api = this.getUpdateApi();
+    if (!api) return;
+    this.updateBusy = true;
+    this.updateError = '';
+    this.updateMessage = '请选择 server.js 的保存位置…';
+    if (this.optionsEntry && this.optionsTab === 'update') this.renderOptionsPage();
+    try {
+      const result = await api.downloadServer(this.updateInfo?.manifest);
+      if (result?.cancelled) this.updateMessage = '已取消下载';
+      else if (result?.saved) this.updateMessage = 'server.js 已保存，请替换本地文件并重启桥接';
+      else if (result?.error) this.updateError = result.error;
+      else this.updateMessage = '';
+    } catch (error) {
+      this.updateError = error?.message || String(error);
+      this.updateMessage = '';
+    } finally {
+      this.updateBusy = false;
+      if (this.optionsEntry && this.optionsTab === 'update') this.renderOptionsPage();
+    }
+  }
+
+  renderUpdateSettings(root) {
+    const api = this.getUpdateApi();
+    const info = this.updateInfo;
+    const row = (label, value) =>
+      h(
+        'div',
+        { class: 'dsh-update-row' },
+        h('span', { class: 'dsh-label', text: label }),
+        h('span', { class: 'dsh-help', text: value }),
+      );
+    const rows = h(
+      'div',
+      { class: 'dsh-update-rows' },
+      row('当前用户端脚本', `v${CLIENT_VERSION}`),
+      row('已缓存用户端脚本', info?.cachedClientVersion ? `v${info.cachedClientVersion}` : '无'),
+      row('最新用户端脚本', info?.latestClientVersion ? `v${info.latestClientVersion}` : '未检查'),
+      row('本地服务端', info?.localServerVersion ? `v${info.localServerVersion}` : '未检测到运行中的桥接'),
+      row('最新服务端', info?.latestServerVersion ? `v${info.latestServerVersion}` : '未检查'),
+    );
+
+    const latestClient = info?.latestClientVersion || '';
+    const cachedClient = info?.cachedClientVersion || '';
+    const localServer = info?.localServerVersion || '';
+    const latestServer = info?.latestServerVersion || '';
+    const clientOutdated = !!latestClient && compareVersionStrings(CLIENT_VERSION, latestClient) < 0;
+    const cacheReady = !!latestClient && compareVersionStrings(cachedClient, latestClient) >= 0;
+    const serverOutdated =
+      !!localServer && !!latestServer && compareVersionStrings(localServer, latestServer) < 0;
+
+    const actions = h('div', { class: 'dsh-update-actions' });
+    actions.append(
+      nativeButton({
+        label: '检查更新',
+        iconName: 'refresh',
+        disabled: this.updateChecking || this.updateBusy,
+        onClick: () => this.runUpdateCheck(),
+      }),
+    );
+    if (clientOutdated) {
+      if (cacheReady) {
+        actions.append(
+          nativeButton({
+            label: '刷新页面',
+            iconName: 'refresh',
+            primary: true,
+            disabled: this.updateBusy,
+            onClick: () => location.reload(),
+          }),
+        );
+      } else {
+        actions.append(
+          nativeButton({
+            label: '缓存新用户端脚本',
+            iconName: 'arrowRight',
+            primary: true,
+            disabled: this.updateBusy || this.updateChecking,
+            onClick: () => this.cacheClientForUpdate(),
+          }),
+        );
+      }
+    }
+    if (serverOutdated) {
+      actions.append(
+        nativeButton({
+          label: '下载 server.js',
+          iconName: 'arrowRight',
+          primary: true,
+          disabled: this.updateBusy || this.updateChecking,
+          onClick: () => this.downloadServerForUpdate(),
+        }),
+      );
+    }
+
+    const statusText = !api
+      ? '未检测到引导脚本。请安装 deepseek-webtoharness-bootstrap.user.js 后使用自动更新和缓存。'
+      : this.updateChecking
+        ? '正在检查更新…'
+        : this.updateError
+          ? `检查失败：${this.updateError}`
+          : this.updateMessage ||
+            (info && !clientOutdated && !serverOutdated
+              ? '当前已是最新版本。'
+              : '点击“检查更新”读取 GitHub 版本清单和本地桥接版本。');
+    const status = h('div', { class: 'dsh-help dsh-update-status', text: statusText });
+
+    root.append(
+      makeSection(
+        '版本与更新',
+        rows,
+        status,
+        api ? actions : null,
+        !api
+          ? h('a', {
+              class: 'dsh-help dsh-update-link',
+              href: 'https://raw.githubusercontent.com/HanabiraMF/deepseek-webtoharness/main/deepseek-webtoharness-bootstrap.user.js',
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              text: '安装引导脚本',
+            })
+          : null,
+      ),
+    );
   }
 
   openPluginsPage() {
@@ -2097,26 +2309,35 @@ export class UI {
     this.applyChipState();
     this.refreshOptionsDynamic();
     this.updateStatusBar();
-    if (this.statusBar && !this.statusBar.classList.contains('dsh-hidden')) this.refreshStatusLogs();
+    this.queueStatusLogsRefresh();
     this.pluginUi?.onState(state);
   }
 
   appendLog(entry) {
     this.logs.push(entry);
+    this.logsRevision += 1;
     if (this.logs.length > 400) this.logs.shift();
-    if (this.statusBar && !this.statusBar.classList.contains('dsh-hidden')) {
-      this.refreshStatusLogs();
-    }
+    this.queueStatusLogsRefresh();
     this.pluginUi?.emitLog(entry);
   }
 
   clearLogs() {
     this.logs = [];
+    this.logsRevision += 1;
     this.statusLogsSignature = '';
     this.pluginUi?.clearLogs?.();
-    if (this.statusBar && !this.statusBar.classList.contains('dsh-hidden')) {
-      this.refreshStatusLogs();
-    }
+    this.queueStatusLogsRefresh();
+  }
+
+  queueStatusLogsRefresh() {
+    if (this.statusLogsScheduled) return;
+    this.statusLogsScheduled = true;
+    requestAnimationFrame(() => {
+      this.statusLogsScheduled = false;
+      if (this.statusBar && !this.statusBar.classList.contains('dsh-hidden')) {
+        this.refreshStatusLogs();
+      }
+    });
   }
 
   logRow(entry) {

@@ -486,6 +486,10 @@ export class PluginUi {
     if (record.window) this.byWindow.delete(record.window);
     record.iframe.remove();
     this.records.delete(record.name);
+    if (this.records.size === 0) {
+      this.state = null;
+      this.stateJson = '';
+    }
   }
 
   unloadAll() {
@@ -556,13 +560,6 @@ export class PluginUi {
   }
 
   onState(state) {
-    const safe = this.safeState(state || {});
-    const serialized = JSON.stringify(safe);
-    if (serialized !== this.stateJson) {
-      this.state = safe;
-      this.stateJson = serialized;
-      this.broadcast('state', { state: safe });
-    }
     if (
       state?.connectionState?.ok === true &&
       !this.loaded &&
@@ -571,6 +568,18 @@ export class PluginUi {
       Date.now() >= this.retryAfter
     ) {
       this.load();
+    }
+    if (this.records.size === 0) {
+      this.state = null;
+      this.stateJson = '';
+      return;
+    }
+    const safe = this.safeState(state || {});
+    const serialized = JSON.stringify(safe);
+    if (serialized !== this.stateJson) {
+      this.state = safe;
+      this.stateJson = serialized;
+      this.broadcast('state', { state: safe });
     }
   }
 
@@ -605,7 +614,6 @@ export class PluginUi {
       planNote: String(state.planNote || ''),
       usage: {
         toolCalls: Number(state.usage?.toolCalls) || 0,
-        elapsedMs: Number(state.usage?.elapsedMs) || 0,
       },
       workspace: String(state.workspace || ''),
       connection: {

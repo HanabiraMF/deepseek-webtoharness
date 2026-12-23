@@ -15,7 +15,21 @@ function injectStyles() {
 
 function boot() {
   if (window.__DSH_WEBTOHARNESS_BOOTED__) return;
+  try {
+    if (
+      typeof unsafeWindow !== 'undefined' &&
+      unsafeWindow !== window &&
+      unsafeWindow.__DSH_WEBTOHARNESS_BOOTED__
+    ) {
+      return;
+    }
+  } catch {}
   window.__DSH_WEBTOHARNESS_BOOTED__ = true;
+  try {
+    if (typeof unsafeWindow !== 'undefined' && unsafeWindow !== window) {
+      unsafeWindow.__DSH_WEBTOHARNESS_BOOTED__ = true;
+    }
+  } catch {}
   injectStyles();
 
   const store = new Store();
