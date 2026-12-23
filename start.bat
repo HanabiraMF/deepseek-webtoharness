@@ -1,37 +1,30 @@
 @echo off
 chcp 65001 >nul
-title DeepSeek WebtoHarness - Local Server
+title DeepSeek WebtoHarness - Local Bridge
 cd /d "%~dp0"
-
-echo ================================================
-echo   DeepSeek WebtoHarness - Local Server
-echo ================================================
-echo.
 
 where node >nul 2>nul
 if errorlevel 1 (
-    echo [ERROR] Node.js not found.
-    echo         Please install from https://nodejs.org/
-    echo.
+    echo [ERROR] Node.js 20 or newer was not found.
+    echo Install it from https://nodejs.org/ and run this file again.
     pause
     exit /b 1
 )
 
-echo Node version:
-node -v
+for /f "delims=" %%v in ('node -p "process.versions.node"') do set "NODE_VERSION=%%v"
 echo.
-echo After starting, a Token will be printed below.
-echo Copy it into the left panel of DeepSeek.
-echo Close this window to stop the server.
+echo   DeepSeek WebtoHarness
+echo   Node.js %NODE_VERSION%
+echo   Starting local bridge...
 echo.
 
 node server.js
 
 if errorlevel 1 (
     echo.
-    echo [ERROR] Server exited abnormally. See message above.
-    echo Common cause: port 39999 in use.
-    echo Fix: set DS_AGENT_PORT=40000 ^&^& start.bat
+    echo [ERROR] The bridge exited.
+    echo If port 39999 is occupied, run:
+    echo   set DSH_BRIDGE_PORT=40000 ^&^& start.bat
 )
 
 echo.

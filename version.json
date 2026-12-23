@@ -1,0 +1,19 @@
+{
+  "version": "4.1.0",
+  "repository": "https://github.com/HanabiraMF/deepseek-webtoharness",
+  "client": {
+    "version": "4.1.0",
+    "file": "deepseek-webtoharness.user.js",
+    "url": "https://raw.githubusercontent.com/HanabiraMF/deepseek-webtoharness/main/deepseek-webtoharness.user.js",
+    "sha256": "abbb35707856fa5cca9a0f726288c5fa8abec2afd2dca70490098662604663d8",
+    "size": 291883
+  },
+  "server": {
+    "version": "4.1.0",
+    "file": "server.js",
+    "url": "https://raw.githubusercontent.com/HanabiraMF/deepseek-webtoharness/main/server.js",
+    "sha256": "2b29e1ec696995224b36e05f4b891757ac441e834140bf0db8ab3e6ea613a330",
+    "size": 94512,
+    "archive": "https://github.com/HanabiraMF/deepseek-webtoharness/archive/refs/heads/main.zip"
+  }
+}

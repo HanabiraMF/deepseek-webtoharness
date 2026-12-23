@@ -1,49 +1,5 @@
-# 依赖
 node_modules/
-
-# 日志
+dist/
+.dsh/
 *.log
-npm-debug.log*
-
-# 系统/编辑器文件
-.DS_Store
-Thumbs.db
-.vscode/
-.idea/
-
-# 备份文件
 *.bak
-_backup_*/
-
-# 测试产物
-sandbox/
-calc/bin/
-calc/obj/
-
-# 注意：plugins/ 下的官方插件需要随仓库发布，不再忽略
-# 若需忽略个人私有插件，请使用 plugins/_private/ 并在下方单独忽略
-plugins/_private/
-
-# 网页抓取缓存（web_page 插件生成）
-.cache_web/
-
-# 发布用的整合包（仅上传蓝奏云，不进仓库）
-*.zip
-
-# 视频制作临时产物
-video/
-
-# 本地归档目录（旧包、备份、临时产物）
-_archive/
-
-# 本地智能体运行产物
-.ds_backups/
-.ds_snapshots/
-.ds_audit.log
-tmp/
-网上复制的/
-
-# 测试临时产物（保留 test/smoke.js）
-test.pdf
-test/demo_*.js
-test/demo_*.json
